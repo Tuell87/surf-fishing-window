@@ -154,7 +154,7 @@ let tideStationsLoaded=false;
 async function loadTideStations(){
   if(tideStationsLoaded)return tideStations;
   try{
-    const r=await fetch(NOAA_STATIONS_URL);
+    const r=await fetch(NOAA_STATIONS_URL,{cache:"no-store"});
     if(!r.ok)throw new Error(`${r.status} from NOAA station list`);
     const data=await r.json();
     const list=(data.stationList||data.stations||[]).filter(s=>Number.isFinite(s.lat)&&Number.isFinite(s.lng)).map(s=>({id:String(s.id),name:s.name,state:s.state||"",lat:s.lat,lon:s.lng}));
@@ -283,7 +283,19 @@ async function renderFishActivity(){
 }
 // -------------------------------------------------------------------------
 
-function windMph(t){return parseFloat(String(t||"0").match(/[\d.]+/)?.[0]||0)}function dateYmd(d){return `${d.getFullYear()}${String(d.getMonth()+1).padStart(2,"0")}${String(d.getDate()).padStart(2,"0")}`}function fmtTime(d){return new Intl.DateTimeFormat("en-US",{weekday:"short",month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}).format(d)}
+function windMph(value){
+  const match = /^(\d+(?:\.\d+)?)(?:\s*(?:to|-)\s*(\d+(?:\.\d+)?))?\s+mph$/i.exec(String(value).trim());
+  if (!match) return NaN;
+  const low = Number(match[1]), high = Number(match[2] ?? match[1]);
+  return high >= low && Number.isFinite(high) ? high : NaN;
+}
+function validPeriod(p){
+  const rain = p?.probabilityOfPrecipitation?.value;
+  return Number.isFinite(Date.parse(p?.startTime)) && Date.parse(p.endTime) > Date.parse(p.startTime) &&
+    Number.isFinite(windMph(p.windSpeed)) && Number.isFinite(rain) && rain >= 0 && rain <= 100 &&
+    Number.isFinite(p.temperature) && typeof p.shortForecast === "string" && p.shortForecast.trim().length > 0;
+}
+function dateYmd(d){return `${d.getFullYear()}${String(d.getMonth()+1).padStart(2,"0")}${String(d.getDate()).padStart(2,"0")}`}function fmtTime(d){return new Intl.DateTimeFormat("en-US",{weekday:"short",month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}).format(d)}
 function fmtHour(d){return new Intl.DateTimeFormat("en-US",{hour:"numeric",minute:"2-digit"}).format(d)}
 function dayLabel(d){const today=new Date(),tom=new Date(Date.now()+86400000);if(d.toDateString()===today.toDateString())return"Today";if(d.toDateString()===tom.toDateString())return"Tomorrow";return new Intl.DateTimeFormat("en-US",{weekday:"long",month:"short",day:"numeric"}).format(d)}
 function fmtHourShort(d){const h=d.getHours(),suffix=h<12?"a":"p";let hh=h%12;if(hh===0)hh=12;return `${hh}${suffix}`}
@@ -309,7 +321,10 @@ function showWindowDetail(idx){
   if(!w||!el)return;
   el.innerHTML=`<strong>${escapeHtml(fmtTime(w.start))}</strong> — <span class="badge ${w.verdict.toLowerCase()}">${w.score}</span> ${escapeHtml(w.verdict)}<br>${w.temp??"—"}°F • Wind ${w.wind} mph • Rain ${w.rain}%<br>${escapeHtml(w.tide)}<br>${escapeHtml(w.reasons.slice(0,3).join(" • "))}`;
 }
-async function getJson(url){const r=await fetch(url,{headers:{Accept:"application/geo+json, application/json"}});if(!r.ok)throw new Error(`${r.status} from ${new URL(url).hostname}`);return r.json()}
+async function getJson(url){const r=await fetch(url,{cache:"no-store",headers:{Accept:"application/geo+json, application/json"}});if(!r.ok)throw new Error(`${r.status} from ${new URL(url).hostname}`);const date = r.headers?.get("Date"), age = r.headers?.get("Age");
+  if (date != null && (!Number.isFinite(Date.parse(date)) || Date.now()-Date.parse(date)>3600000) ||
+      age != null && (!/^\d+$/.test(age) || Number(age)>3600)) throw new Error("Provider response is stale");
+  return r.json()}
 async function fetchWeather(){
   const point = [config.lat, config.lon].map(n => n.toFixed(4)).join(",");
   const info = await getJson("https://api.weather.gov/points/" + point);
@@ -319,9 +334,25 @@ async function fetchWeather(){
   ]);
   const periods = hourly.properties?.periods;
   const now = Date.now();
-  if (!Array.isArray(periods) || !periods.some(p => Date.parse(p.startTime) <= now && Date.parse(p.endTime) > now) ||
+  for (const stamp of [hourly.properties?.updateTime,hourly.properties?.updated,hourly.properties?.generatedAt]) {
+    if (stamp === undefined) continue;
+    const age = now - Date.parse(stamp);
+    if (!Number.isFinite(age) || age < -300000 || age > 86400000) throw new Error("Hourly forecast issuance is stale");
+  }
+  if (!Array.isArray(periods) || !periods.every(validPeriod) || !periods.some(p => Date.parse(p.startTime) <= now && Date.parse(p.endTime) > now) ||
       alerts.type !== "FeatureCollection" || !Array.isArray(alerts.features) || alerts.features.some(f => !f?.properties?.event)) {
     throw new Error("Current hourly forecast or alert data unavailable");
+  }
+  // A freshly fetched empty FeatureCollection may omit "updated". If present,
+  // require a collection update within one hour; CAP rows carry their own validity interval.
+  if (alerts.updated !== undefined) {
+    const age = now - Date.parse(alerts.updated);
+    if (!Number.isFinite(age) || age < 0 || age > 3600000) throw new Error("Alert feed timestamp unavailable or stale");
+  }
+  for (const {properties:p} of alerts.features) {
+    const sent = Date.parse(p.sent), expires = Date.parse(p.expires);
+    if (!Number.isFinite(sent) || sent > now || !Number.isFinite(expires) || expires <= now ||
+        (p.ends != null && !(Date.parse(p.ends) > now))) throw new Error("Alert validity could not be verified");
   }
   return {periods, alerts: alerts.features};
 }
@@ -334,7 +365,7 @@ async function fetchTides(){const b=new Date(),e=new Date(Date.now()+3*86400000)
   return [{time, feet, type:row.type === "H" ? "High" : "Low"}];
 })}catch(err){console.warn("Tide data unavailable",err);return[]}}
 function dangerAlerts(f){const terms=["hurricane","tropical storm","storm surge","tornado","high surf","rip current","flash flood","severe thunderstorm","special marine warning"];return[...new Set(f.map(x=>x.properties?.event||"").filter(e=>terms.some(t=>e.toLowerCase().includes(t))))]}
-function nearestTide(start,tides){if(!tides.length)return{note:"Tide unavailable",bonus:0};const n=tides.reduce((a,b)=>Math.abs(b.time-start)<Math.abs(a.time-start)?b:a),hours=Math.abs(n.time-start)/3600000;return{note:`${n.type} ${n.time.toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit",timeZone:"UTC",timeZoneName:"short"})} (${n.feet.toFixed(1)} ft)`,bonus:Math.max(0,10-hours*4)}}
+function nearestTide(start,tides){if(!tides.length)return{note:"Tide unavailable",bonus:0};const n=tides.reduce((a,b)=>Math.abs(b.time-start)<Math.abs(a.time-start)?b:a),hours=Math.abs(n.time-start)/3600000;if(hours>12)return{note:"Tide unavailable",bonus:0};return{note:`${n.type} ${n.time.toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit",timeZone:"UTC",timeZoneName:"short"})} (${n.feet.toFixed(1)} ft)`,bonus:Math.max(0,10-hours*4)}}
 function scorePeriod(p,tides,dangers){const start=new Date(p.startTime),wind=windMph(p.windSpeed),rain=Number(p.probabilityOfPrecipitation?.value||0),forecast=String(p.shortForecast||"").toLowerCase(),reasons=[];let score=100;if(dangers.length){score-=65;reasons.push(`Active hazard: ${dangers.slice(0,2).join(", ")}`)}if(forecast.includes("thunder")){score-=45;reasons.push("Thunderstorms possible")}else if(rain>=70){score-=28;reasons.push(`Heavy rain risk ${rain}%`)}else if(rain>=40){score-=15;reasons.push(`Rain risk ${rain}%`)}else if(rain<=20){score+=4;reasons.push("Low rain chance")}if(wind>=25){score-=35;reasons.push(`Very strong wind ${wind} mph`)}else if(wind>=18){score-=22;reasons.push(`Strong wind ${wind} mph`)}else if(wind>=13){score-=10;reasons.push(`Breezy ${wind} mph`)}else if(wind>=3){score+=8;reasons.push(`Manageable wind ${wind} mph`)}const tide=nearestTide(start,tides);score+=tide.bonus;if(tide.bonus>=5)reasons.push("Good moving-water timing");score=Math.max(0,Math.min(100,Math.round(score)));const verdict=score>=80?"Excellent":score>=68?"Good":score>=50?"Marginal":"Avoid";return{start,temp:p.temperature,wind,rain,tide:tide.note,score,verdict,reasons}}
 let forecastRequest = 0;
 function forecastKey(){
@@ -364,9 +395,7 @@ async function refresh(){
     const [{periods, alerts}, tides] = await Promise.all([fetchWeather(), fetchTides()]);
     if (request !== forecastRequest || key !== forecastKey()) return;
     const dangers = [...new Set(alerts.map(f => f.properties.event))];
-    const windows = periods.slice(0,48).filter(p => Date.parse(p.endTime) > Date.now() &&
-      Number.isFinite(p.probabilityOfPrecipitation?.value) && /\d/.test(p.windSpeed) && p.shortForecast
-    ).map(p => scorePeriod(p,tides,dangers));
+    const windows = periods.slice(0,48).filter(p => Date.parse(p.endTime) > Date.now()).map(p => scorePeriod(p,tides,dangers));
     if (!windows.length) throw new Error("Hourly forecast incomplete");
     const savedAt = new Date().toISOString();
     $("updatedAt").textContent = "Checked " + fmtTime(new Date(savedAt));
@@ -374,13 +403,15 @@ async function refresh(){
     $("safetyTitle").textContent = dangers.length ? "Active weather alerts" : "No active NWS alerts reported";
     $("safetyText").textContent = dangers.length ? dangers.join(", ") : "Check conditions at the water and follow local instructions.";
     if (!dangers.length) {
-      $("windowsChart").innerHTML = renderWindowsChart(windows);
-      const best = windows.filter(w => Number.isFinite(w.score) && w.start > new Date()).sort((a,b) => b.score-a.score)[0];
+      const eligible = windows.filter(w => w.wind < 25 && (!(true) || w.tide !== "Tide unavailable"));
+      $("windowsChart").innerHTML = renderWindowsChart(eligible);
+      if (!eligible.length) $("bestSummary").textContent = "No recommendation: strong wind or missing tide evidence.";
+      const best = eligible.filter(w => Number.isFinite(w.score) && w.start > new Date()).sort((a,b) => b.score-a.score)[0];
       if (best) {
         $("bestTime").textContent = fmtTime(best.start);
         $("bestScore").textContent = best.score;
         $("bestSummary").textContent = best.verdict + " • " + best.tide;
-        showWindowDetail(windows.indexOf(best));
+        showWindowDetail(eligible.indexOf(best));
         maybeNotify(best,dangers);
       }
     }
@@ -400,5 +431,5 @@ async function refresh(){
     if (request === forecastRequest) $("refreshBtn").disabled = false;
   }
 }
-async function maybeNotify(best,dangers){if(!best||!Number.isFinite(best.score)||dangers.length||!("Notification"in window)||Notification.permission!=="granted"||best.score<config.notifyScore)return;const key=`${best.start.toISOString()}-${best.score}`;if(key===lastNotificationKey)return;lastNotificationKey=key;new Notification("Good surf-fishing window found",{body:`${fmtTime(best.start)}: ${best.score}/100 (${best.verdict}). ${best.tide}`,icon:"icons/icon-192.png"})}
+async function maybeNotify(best,dangers){if(!best||!Number.isFinite(best.wind)||best.wind>=25||(true && best.tide==="Tide unavailable")||!Number.isFinite(best.score)||dangers.length||!("Notification"in window)||Notification.permission!=="granted"||best.score<config.notifyScore)return;const key=`${best.start.toISOString()}-${best.score}`;if(key===lastNotificationKey)return;lastNotificationKey=key;new Notification("Good surf-fishing window found",{body:`${fmtTime(best.start)}: ${best.score}/100 (${best.verdict}). ${best.tide}`,icon:"icons/icon-192.png"})}
 $("refreshBtn").addEventListener("click",refresh);$("notifyScore").addEventListener("change",saveConfig);$("tideStation").addEventListener("change",refresh);$("centerMapBtn").addEventListener("click",()=>updateMapMarkers(true));$("locationBtn").addEventListener("click",()=>{if(!navigator.geolocation){alert("Location is not supported on this device.");return}$("mapStatus").textContent="Finding your location…";navigator.geolocation.getCurrentPosition(pos=>{config.lat=pos.coords.latitude;config.lon=pos.coords.longitude;config.locationName="Current location";$("locationName").textContent=config.locationName;saveConfig();updateMapMarkers(true,pos.coords.accuracy);renderCameras();renderTideStationOptions();renderNwsFlagStatus();renderFishActivity();refresh()},err=>{$("mapStatus").textContent="Location not changed";alert(`Location permission was not granted: ${err.message}`)},{enableHighAccuracy:true,timeout:15000,maximumAge:60000})});$("notifyBtn").addEventListener("click",async()=>{if(!("Notification"in window)){alert("Notifications are not supported here.");return}const result=await Notification.requestPermission();alert(result==="granted"?"Notifications enabled while the app is open.":"Notification permission was not granted.")});$("dismissInstall").addEventListener("click",()=>$("installCard").classList.add("hidden"));if(navigator.standalone!==true)$("installCard").classList.remove("hidden");if("serviceWorker"in navigator)navigator.serviceWorker.register("service-worker.js");$("windowsChart").addEventListener("click",e=>{const btn=e.target.closest(".chart-bar-wrap");if(!btn)return;showWindowDetail(Number(btn.dataset.idx))});initTabs();loadTideStations().then(renderTideStationOptions);renderCameras();renderNwsFlagStatus();renderFishActivity();refresh();setInterval(refresh,15*60*1000);
