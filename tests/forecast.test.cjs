@@ -135,3 +135,17 @@ for(const near of [true,false]){
     assert.equal(app.requests.some(url=>url.includes("station=1234567")),near);
   });
 }
+
+for (const mode of ["surf","lake","river"]) {
+  test(mode + ": thunder stays visible but cannot trigger Best or notification", async () => {
+    const app = openApp({config:{mode,notifyScore:1},reply:(url,data)=>{
+      if(url.endsWith("/hourly")) data.properties.periods[1].shortForecast="Chance Thunderstorms";
+      return url.includes("datagetter") ? validTides() : data;
+    }});
+    await new Promise(setImmediate);
+    assert.equal(app.element("bestScore").textContent,"—");
+    assert.match(app.element("bestSummary").textContent,/Thunderstorms/);
+    assert.match(app.element("windowsChart").innerHTML,/thunderstorms possible/);
+    assert.equal(app.notifications.length,0);
+  });
+}
