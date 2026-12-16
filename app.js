@@ -127,9 +127,7 @@ function initTabs(){
 // Primary source: Windy Webcams API (real, nearby live cams worldwide).
 // Fallback source: the curated 30A list, used only if the API call fails
 // or returns nothing for the current location.
-const WINDY_API_KEY="iEJjQvIzDa5Mxw2pWQSulIxstrZEumPO";
 const CAM_RADIUS_MILES=15;
-const WINDY_RADIUS_KM=Math.round(CAM_RADIUS_MILES*1.60934);
 const CAM_HUB_URL="https://30awatchtower.com/";
 const LIVE_CAMS=[
   {name:"Vue on 30A",town:"Santa Rosa Beach, FL",lat:30.353,lon:-86.239,url:"https://www.webcamtaxi.com/en/usa/florida/santa-rosa-beach.html",desc:"Beach & Gulf view"},
@@ -142,44 +140,10 @@ function milesBetween(lat1,lon1,lat2,lon2){
   const a=Math.sin(dLat/2)**2+Math.cos(toRad(lat1))*Math.cos(toRad(lat2))*Math.sin(dLon/2)**2;
   return R*2*Math.atan2(Math.sqrt(a),Math.sqrt(1-a));
 }
-async function fetchWindyCams(){
-  const url=`https://api.windy.com/webcams/api/v3/webcams?nearby=${config.lat.toFixed(4)},${config.lon.toFixed(4)},${WINDY_RADIUS_KM}&limit=12&include=location,images,urls`;
-  const r=await fetch(url,{headers:{"x-windy-api-key":WINDY_API_KEY}});
-  if(!r.ok)throw new Error(`${r.status} from Windy Webcams API`);
-  const data=await r.json();
-  const list=data.webcams||data.result?.webcams||[];
-  return list.map(w=>{
-    const loc=w.location||{};
-    return{
-      name:w.title||w.name||"Live cam",
-      town:[loc.city,loc.region].filter(Boolean).join(", ")||loc.country||"",
-      lat:loc.latitude??loc.lat,
-      lon:loc.longitude??loc.lon,
-      url:w.urls?.detail||w.url||"https://www.windy.com/webcams",
-      desc:"Live cam",
-      thumb:w.images?.current?.thumbnail||w.images?.current?.preview||null
-    };
-  }).filter(c=>Number.isFinite(c.lat)&&Number.isFinite(c.lon));
+function renderCameras(){
+  $("cameraStatus").textContent="No verified camera listed for this location.";
+  $("cameraGrid").replaceChildren();
 }
-async function renderCameras(){
-  $("cameraStatus").textContent="Finding nearby cams…";
-  let cams,source="live";
-  try{
-    cams=await fetchWindyCams();
-    if(!cams.length)throw new Error("No cams returned");
-  }catch(err){
-    console.warn("Windy Webcams unavailable, using curated list",err);
-    source="curated";
-    cams=LIVE_CAMS.map(c=>({...c}));
-  }
-  const withDist=cams.map(c=>({...c,miles:milesBetween(config.lat,config.lon,c.lat,c.lon)})).sort((a,b)=>a.miles-b.miles);
-  const near=withDist.filter(c=>c.miles<=CAM_RADIUS_MILES);
-  const shown=(near.length?near:withDist).slice(0,8);
-  $("cameraStatus").textContent=shown.length?`${source==="live"?"Live":"Curated"} • within ${CAM_RADIUS_MILES} mi${near.length?"":" (nearest shown)"}`:"No cams found nearby";
-  $("cameraGrid").innerHTML=shown.map(c=>`<article class="camera-card">${c.thumb?`<img class="camera-preview-img" src="${c.thumb}" alt="${escapeHtml(c.name)}" loading="lazy">`:`<div class="camera-preview">${escapeHtml(c.name)}</div>`}<div class="camera-copy"><h3>${escapeHtml(c.name)}</h3><p><span class="distance">${c.miles.toFixed(1)} mi</span> • ${escapeHtml(c.town||"")} • ${escapeHtml(c.desc||"")}</p><a class="button-link" href="${c.url}" target="_blank" rel="noopener">Open live cam</a></div></article>`).join("")
-    +`<p class="fineprint camera-note">${source==="live"?"Live cams from the Windy Webcams network.":"Showing a curated backup list — live search was unavailable."} Links open the provider's own page in a new tab. For more cams along the whole 30A corridor, see <a href="${CAM_HUB_URL}" target="_blank" rel="noopener">30A Watchtower</a>.</p>`;
-}
-// -------------------------------------------------------------------------
 
 // --- Tide stations -------------------------------------------------------
 // NOAA's own public station directory (no key needed) — fetched once,
@@ -417,12 +381,88 @@ function showWindowDetail(idx){
   el.innerHTML=`<strong>${escapeHtml(fmtTime(w.start))}</strong> — <span class="badge ${w.verdict.toLowerCase()}">${w.score}</span> ${escapeHtml(w.verdict)}<br>${w.temp??"—"}°F • Wind ${w.wind} mph • Rain ${w.rain}%<br>${escapeHtml(w.tide)}<br>${escapeHtml(w.reasons.slice(0,3).join(" • "))}`;
 }
 async function getJson(url){const r=await fetch(url,{headers:{Accept:"application/geo+json, application/json"}});if(!r.ok)throw new Error(`${r.status} from ${new URL(url).hostname}`);return r.json()}
-async function fetchWeather(){const p=await getJson(`https://api.weather.gov/points/${config.lat.toFixed(4)},${config.lon.toFixed(4)}`);const[h,a]=await Promise.all([getJson(p.properties.forecastHourly),getJson(`https://api.weather.gov/alerts/active?point=${config.lat.toFixed(4)},${config.lon.toFixed(4)}`)]);return{periods:h.properties.periods,alerts:a.features||[]}}
-async function fetchTides(){const b=new Date(),e=new Date(Date.now()+3*86400000),p=new URLSearchParams({product:"predictions",application:"SurfFishingPhone",begin_date:dateYmd(b),end_date:dateYmd(e),datum:"MLLW",station:config.tideStation,time_zone:"lst_ldt",units:"english",interval:"hilo",format:"json"});try{const d=await getJson(`https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?${p}`);return(d.predictions||[]).map(x=>({time:new Date(x.t.replace(" ","T")),type:x.type==="H"?"High":"Low",feet:Number(x.v)}))}catch(err){console.warn("Tide data unavailable",err);return[]}}
+async function fetchWeather(){
+  const point = [config.lat, config.lon].map(n => n.toFixed(4)).join(",");
+  const info = await getJson("https://api.weather.gov/points/" + point);
+  const [hourly, alerts] = await Promise.all([
+    getJson(info.properties.forecastHourly),
+    getJson("https://api.weather.gov/alerts/active?point=" + point)
+  ]);
+  const periods = hourly.properties?.periods;
+  const now = Date.now();
+  if (!Array.isArray(periods) || !periods.some(p => Date.parse(p.startTime) <= now && Date.parse(p.endTime) > now) ||
+      alerts.type !== "FeatureCollection" || !Array.isArray(alerts.features) || alerts.features.some(f => !f?.properties?.event)) {
+    throw new Error("Current hourly forecast or alert data unavailable");
+  }
+  return {periods, alerts: alerts.features};
+}
+async function fetchTides(){const b=new Date(),e=new Date(Date.now()+3*86400000),p=new URLSearchParams({product:"predictions",application:"SurfFishingPhone",begin_date:b.toISOString().slice(0,10).replaceAll("-",""),end_date:e.toISOString().slice(0,10).replaceAll("-",""),datum:"MLLW",station:config.tideStation,time_zone:"gmt",units:"english",interval:"hilo",format:"json"});try{const d=await getJson(`https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?${p}`);return(d.predictions||[]).map(x=>({time:new Date(x.t.replace(" ","T")+"Z"),type:x.type==="H"?"High":"Low",feet:Number(x.v)}))}catch(err){console.warn("Tide data unavailable",err);return[]}}
 function dangerAlerts(f){const terms=["hurricane","tropical storm","storm surge","tornado","high surf","rip current","flash flood","severe thunderstorm","special marine warning"];return[...new Set(f.map(x=>x.properties?.event||"").filter(e=>terms.some(t=>e.toLowerCase().includes(t))))]}
-function nearestTide(start,tides){if(!tides.length)return{note:"Tide unavailable",bonus:0};const n=tides.reduce((a,b)=>Math.abs(b.time-start)<Math.abs(a.time-start)?b:a),hours=Math.abs(n.time-start)/3600000;return{note:`${n.type} ${n.time.toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"})} (${n.feet.toFixed(1)} ft)`,bonus:Math.max(0,10-hours*4)}}
+function nearestTide(start,tides){if(!tides.length)return{note:"Tide unavailable",bonus:0};const n=tides.reduce((a,b)=>Math.abs(b.time-start)<Math.abs(a.time-start)?b:a),hours=Math.abs(n.time-start)/3600000;return{note:`${n.type} ${n.time.toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit",timeZone:"UTC",timeZoneName:"short"})} (${n.feet.toFixed(1)} ft)`,bonus:Math.max(0,10-hours*4)}}
 function scorePeriod(p,tides,dangers){const start=new Date(p.startTime),wind=windMph(p.windSpeed),rain=Number(p.probabilityOfPrecipitation?.value||0),forecast=String(p.shortForecast||"").toLowerCase(),reasons=[];let score=100;if(dangers.length){score-=65;reasons.push(`Active hazard: ${dangers.slice(0,2).join(", ")}`)}if(forecast.includes("thunder")){score-=45;reasons.push("Thunderstorms possible")}else if(rain>=70){score-=28;reasons.push(`Heavy rain risk ${rain}%`)}else if(rain>=40){score-=15;reasons.push(`Rain risk ${rain}%`)}else if(rain<=20){score+=4;reasons.push("Low rain chance")}if(wind>=25){score-=35;reasons.push(`Very strong wind ${wind} mph`)}else if(wind>=18){score-=22;reasons.push(`Strong wind ${wind} mph`)}else if(wind>=13){score-=10;reasons.push(`Breezy ${wind} mph`)}else if(wind>=3){score+=8;reasons.push(`Manageable wind ${wind} mph`)}const h=start.getHours();if([5,6,7,18,19,20].includes(h)){score+=12;reasons.push("Prime dawn/dusk period")}else if(h<5||h>20){score-=10;reasons.push("Outside daylight hours")}const tide=nearestTide(start,tides);score+=tide.bonus;if(tide.bonus>=5)reasons.push("Good moving-water timing");score=Math.max(0,Math.min(100,Math.round(score)));const verdict=score>=80?"Excellent":score>=68?"Good":score>=50?"Marginal":"Avoid";return{start,temp:p.temperature,wind,rain,tide:tide.note,score,verdict,reasons}}
-function render(windows,dangers){const safety=$("safetyCard");safety.className=`card safety ${dangers.length?"danger":"safe"}`;$("safetyTitle").textContent=dangers.length?"Do not surf fish right now":"No major hazard override detected";$("safetyText").textContent=dangers.length?`Active alert${dangers.length>1?"s":""}: ${dangers.join(", ")}. Local flags and officials override this app.`:"Continue checking lightning, beach flags, surf height, and local instructions.";const eligible=dangers.length?windows:windows.filter(w=>w.start>new Date()),best=[...eligible].sort((a,b)=>b.score-a.score)[0];if(best){$("bestTime").textContent=fmtTime(best.start);$("bestScore").textContent=best.score;$("bestSummary").textContent=dangers.length?`Hazard override active. Computed score: ${best.verdict}.`:`${best.verdict} • ${best.tide}`}$("windowsChart").innerHTML=renderWindowsChart(windows);const bestIdx=windows.indexOf(best);if(bestIdx!==-1)showWindowDetail(bestIdx);$("updatedAt").textContent=`Updated ${new Date().toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"})}`;localStorage.setItem("lastForecast",JSON.stringify({windows,dangers,savedAt:new Date().toISOString()}));maybeNotify(best,dangers)}
-async function refresh(){$("refreshBtn").disabled=true;$("safetyTitle").textContent="Checking official conditions…";try{saveConfig();updateMapMarkers(false);const[{periods,alerts},tides]=await Promise.all([fetchWeather(),fetchTides()]),dangers=dangerAlerts(alerts),windows=periods.slice(0,48).map(p=>scorePeriod(p,tides,dangers));render(windows,dangers)}catch(e){$("safetyCard").className="card safety warning";$("safetyTitle").textContent="Live update unavailable";$("safetyText").textContent=`${e.message}. Showing the most recent saved data when available.`;const saved=JSON.parse(localStorage.getItem("lastForecast")||"null");if(saved)render(saved.windows.map(w=>({...w,start:new Date(w.start)})),saved.dangers)}finally{$("refreshBtn").disabled=false}}
+let forecastRequest = 0;
+function forecastKey(){
+  return JSON.stringify(["forecast-v2", config.lat, config.lon, config.tideStation, config.mode]);
+}
+function clearForecast(){
+  lastWindows = [];
+  $("bestTime").textContent = "—";
+  $("bestScore").textContent = "—";
+  $("bestSummary").textContent = "No current recommendation.";
+  $("windowDetail").replaceChildren();
+  $("windowsChart").replaceChildren();
+  $("updatedAt").textContent = "—";
+  $("safetyCard").className = "card safety warning";
+  $("safetyText").textContent = "";
+}
+async function refresh(){
+  const request = ++forecastRequest;
+  clearForecast();
+  $("refreshBtn").disabled = true;
+  $("safetyTitle").textContent = "Checking forecast and alerts…";
+  let key;
+  try {
+    saveConfig();
+    key = forecastKey();
+    updateMapMarkers(false);
+    const [{periods, alerts}, tides] = await Promise.all([fetchWeather(), fetchTides()]);
+    if (request !== forecastRequest || key !== forecastKey()) return;
+    const dangers = [...new Set(alerts.map(f => f.properties.event))];
+    const windows = periods.slice(0,48).filter(p => Date.parse(p.endTime) > Date.now() &&
+      Number.isFinite(p.probabilityOfPrecipitation?.value) && /\d/.test(p.windSpeed) && p.shortForecast
+    ).map(p => scorePeriod(p,tides,dangers));
+    if (!windows.length) throw new Error("Hourly forecast incomplete");
+    const savedAt = new Date().toISOString();
+    $("updatedAt").textContent = "Checked " + fmtTime(new Date(savedAt));
+    $("safetyCard").className = dangers.length ? "card safety danger" : "card safety";
+    $("safetyTitle").textContent = dangers.length ? "Active weather alerts" : "No active NWS alerts reported";
+    $("safetyText").textContent = dangers.length ? dangers.join(", ") : "Check conditions at the water and follow local instructions.";
+    if (!dangers.length) {
+      $("windowsChart").innerHTML = renderWindowsChart(windows);
+      const best = windows.filter(w => w.start > new Date()).sort((a,b) => b.score-a.score)[0];
+      if (best) {
+        $("bestTime").textContent = fmtTime(best.start);
+        $("bestScore").textContent = best.score;
+        $("bestSummary").textContent = best.verdict + " • " + best.tide;
+        showWindowDetail(windows.indexOf(best));
+        maybeNotify(best,dangers);
+      }
+    }
+    try { localStorage.setItem(key, JSON.stringify({savedAt})); } catch {}
+  } catch (error) {
+    if (request !== forecastRequest || (key && key !== forecastKey())) return;
+    clearForecast();
+    $("safetyTitle").textContent = "Live update unavailable";
+    $("safetyText").textContent = error.message;
+    try {
+      const saved = JSON.parse(localStorage.getItem(key));
+      if (saved && Number.isFinite(Date.parse(saved.savedAt))) {
+        $("updatedAt").textContent = "Last successful check " + fmtTime(new Date(saved.savedAt));
+      }
+    } catch {}
+  } finally {
+    if (request === forecastRequest) $("refreshBtn").disabled = false;
+  }
+}
 async function maybeNotify(best,dangers){if(!best||dangers.length||!("Notification"in window)||Notification.permission!=="granted"||best.score<config.notifyScore)return;const key=`${best.start.toISOString()}-${best.score}`;if(key===lastNotificationKey)return;lastNotificationKey=key;new Notification("Good surf-fishing window found",{body:`${fmtTime(best.start)}: ${best.score}/100 (${best.verdict}). ${best.tide}`,icon:"icons/icon-192.png"})}
-$("refreshBtn").addEventListener("click",refresh);$("notifyScore").addEventListener("change",saveConfig);$("tideStation").addEventListener("change",()=>{saveConfig();updateMapMarkers(false)});$("centerMapBtn").addEventListener("click",()=>updateMapMarkers(true));$("locationBtn").addEventListener("click",()=>{if(!navigator.geolocation){alert("Location is not supported on this device.");return}$("mapStatus").textContent="Finding your location…";navigator.geolocation.getCurrentPosition(pos=>{config.lat=pos.coords.latitude;config.lon=pos.coords.longitude;config.locationName="Current location";$("locationName").textContent=config.locationName;saveConfig();updateMapMarkers(true,pos.coords.accuracy);renderCameras();renderTideStationOptions();renderNwsFlagStatus();renderFishActivity();refresh()},err=>{$("mapStatus").textContent="Location not changed";alert(`Location permission was not granted: ${err.message}`)},{enableHighAccuracy:true,timeout:15000,maximumAge:60000})});$("notifyBtn").addEventListener("click",async()=>{if(!("Notification"in window)){alert("Notifications are not supported here.");return}const result=await Notification.requestPermission();alert(result==="granted"?"Notifications enabled while the app is open.":"Notification permission was not granted.")});$("dismissInstall").addEventListener("click",()=>$("installCard").classList.add("hidden"));if(navigator.standalone!==true)$("installCard").classList.remove("hidden");if("serviceWorker"in navigator)navigator.serviceWorker.register("service-worker.js");$("windowsChart").addEventListener("click",e=>{const btn=e.target.closest(".chart-bar-wrap");if(!btn)return;showWindowDetail(Number(btn.dataset.idx))});initTabs();loadTideStations().then(renderTideStationOptions);renderCameras();renderNwsFlagStatus();renderFishActivity();refresh();setInterval(refresh,15*60*1000);
+$("refreshBtn").addEventListener("click",refresh);$("notifyScore").addEventListener("change",saveConfig);$("tideStation").addEventListener("change",refresh);$("centerMapBtn").addEventListener("click",()=>updateMapMarkers(true));$("locationBtn").addEventListener("click",()=>{if(!navigator.geolocation){alert("Location is not supported on this device.");return}$("mapStatus").textContent="Finding your location…";navigator.geolocation.getCurrentPosition(pos=>{config.lat=pos.coords.latitude;config.lon=pos.coords.longitude;config.locationName="Current location";$("locationName").textContent=config.locationName;saveConfig();updateMapMarkers(true,pos.coords.accuracy);renderCameras();renderTideStationOptions();renderNwsFlagStatus();renderFishActivity();refresh()},err=>{$("mapStatus").textContent="Location not changed";alert(`Location permission was not granted: ${err.message}`)},{enableHighAccuracy:true,timeout:15000,maximumAge:60000})});$("notifyBtn").addEventListener("click",async()=>{if(!("Notification"in window)){alert("Notifications are not supported here.");return}const result=await Notification.requestPermission();alert(result==="granted"?"Notifications enabled while the app is open.":"Notification permission was not granted.")});$("dismissInstall").addEventListener("click",()=>$("installCard").classList.add("hidden"));if(navigator.standalone!==true)$("installCard").classList.remove("hidden");if("serviceWorker"in navigator)navigator.serviceWorker.register("service-worker.js");$("windowsChart").addEventListener("click",e=>{const btn=e.target.closest(".chart-bar-wrap");if(!btn)return;showWindowDetail(Number(btn.dataset.idx))});initTabs();loadTideStations().then(renderTideStationOptions);renderCameras();renderNwsFlagStatus();renderFishActivity();refresh();setInterval(refresh,15*60*1000);
