@@ -1,10 +1,10 @@
-const DEFAULTS={lat:30.346,lon:-86.227,locationName:"Santa Rosa Beach, FL",tideStation:"8729376",notifyScore:72};
+const DEFAULTS={mode:"surf",lat:30.346,lon:-86.227,locationName:"Santa Rosa Beach, FL",tideStation:"8729376",notifyScore:72};
 // Fallback used only if the NOAA station list can't be fetched (offline, etc.)
 const FALLBACK_STATION={id:"8729376",name:"Santa Rosa Hogtown Bayou",state:"FL",lat:30.4,lon:-86.2283};
 let tideStations=[FALLBACK_STATION];
 let config={...DEFAULTS,...JSON.parse(localStorage.getItem("fishConfig")||"{}")};let lastNotificationKey="",map,forecastMarker,tideMarker;const $=id=>document.getElementById(id);
 $("notifyScore").value=config.notifyScore;$("locationName").textContent=config.locationName;
-function saveConfig(){config.notifyScore=Number($("notifyScore").value||72);config.tideStation=$("tideStation").value.trim()||DEFAULTS.tideStation;localStorage.setItem("fishConfig",JSON.stringify(config))}
+function saveConfig(){config.notifyScore=Number($("notifyScore").value||72);config.tideStation=$("tideStation").value.trim()||"";localStorage.setItem("fishConfig",JSON.stringify(config))}
 function escapeHtml(v){return String(v).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#039;"})[c])}
 
 // --- Map (v0.3.0 — MapLibre GL rewrite) -----------------------------------
@@ -81,6 +81,7 @@ function updateMapMarkers(recenter=false,accuracy=null){
     setAccuracyCircle(accuracy);
   }
   const s=tideStations.find(x=>x.id===config.tideStation);
+  if(!s && tideMarker){tideMarker.remove();tideMarker=null}
   if(s){
     if(!tideMarker){
       tideMarker=new maplibregl.Marker({color:"#123047"}).setLngLat([s.lon,s.lat]).setPopup(new maplibregl.Popup({offset:14}).setHTML(`<strong>⚓ ${escapeHtml(s.name)}</strong><br>Used for tide predictions`)).addTo(map);
@@ -123,18 +124,23 @@ function initTabs(){
   });
 }
 
-// --- Live cams ---------------------------------------------------------
-// Primary source: Windy Webcams API (real, nearby live cams worldwide).
-// Fallback source: the curated 30A list, used only if the API call fails
-// or returns nothing for the current location.
-const CAM_RADIUS_MILES=15;
-const CAM_HUB_URL="https://30awatchtower.com/";
-const LIVE_CAMS=[
-  {name:"Vue on 30A",town:"Santa Rosa Beach, FL",lat:30.353,lon:-86.239,url:"https://www.webcamtaxi.com/en/usa/florida/santa-rosa-beach.html",desc:"Beach & Gulf view"},
-  {name:"The Bay Restaurant",town:"Santa Rosa Beach, FL",lat:30.386,lon:-86.203,url:"https://www.webcamtaxi.com/en/usa/florida/santarosabeach-thebay.html",desc:"Choctawhatchee Bay view"},
-  {name:"Grayton Beach",town:"Grayton Beach, FL",lat:30.324,lon:-86.157,url:"https://www.skylinewebcams.com/en/webcam/united-states/florida/grayton-beach/grayton-beach.html",desc:"Beach view"},
-  {name:"31 on 30A",town:"Inlet Beach, FL",lat:30.281,lon:-86.033,url:"https://30a.com/31-on-30a-webcam-santa-rosa-beach-fl/",desc:"Beach view"}
-];
+const spots = {
+  walton: {lat:30.346, lon:-86.227, mode:"surf", name:"Santa Rosa Beach, FL",
+    guide:"Florida surf example: for pompano, try a sand flea on a circle hook and a bottom rig. Local presence varies.",
+    source:"https://myfwc.com/fishing/basics/"},
+  ocean: {lat:33.888, lon:-78.436, mode:"surf", name:"Ocean Isle Beach Pier, NC",
+    camera:"https://oibpier.com/webcam", cameraName:"Ocean Isle Beach Pier webcam"},
+  louisville: {lat:38.28, lon:-85.793, mode:"river", name:"Ohio River, Louisville",
+    guide:"Summer example: white bass may use current breaks. A shallow-running baitfish imitation is a starting lure when fish are feeding at the surface.",
+    source:"https://fw.ky.gov/Fish/Pages/Summer-Fishing-Tips.aspx"},
+  marina: {lat:44.099, lon:-87.651, mode:"lake", name:"Manitowoc Marina, Lake Michigan",
+    guide:"Lake Michigan species example: yellow perch. In open water, try light spinning tackle and a small jig. Check seasonal access and current local rules.",
+    source:"https://dnr.wisconsin.gov/topic/Fishing/species/yperch.html",
+    camera:"https://www.manitowoc-marina.com/harbor-cam/", cameraName:"Manitowoc Marina harbor camera"}
+};
+function selectedSpot(){
+  return Object.values(spots).find(s => s.lat === config.lat && s.lon === config.lon && s.mode === config.mode);
+}
 function milesBetween(lat1,lon1,lat2,lon2){
   const R=3958.8,toRad=d=>d*Math.PI/180,dLat=toRad(lat2-lat1),dLon=toRad(lon2-lon1);
   const a=Math.sin(dLat/2)**2+Math.cos(toRad(lat1))*Math.cos(toRad(lat2))*Math.sin(dLon/2)**2;
@@ -143,6 +149,11 @@ function milesBetween(lat1,lon1,lat2,lon2){
 function renderCameras(){
   $("cameraStatus").textContent="No verified camera listed for this location.";
   $("cameraGrid").replaceChildren();
+  const spot = selectedSpot();
+  if (spot?.camera) {
+    $("cameraStatus").textContent = "Publisher camera page • stream availability varies";
+    $("cameraGrid").innerHTML = '<a class="button-link" target="_blank" rel="noopener" href="' + spot.camera + '">' + spot.cameraName + '</a>';
+  }
 }
 
 // --- Tide stations -------------------------------------------------------
@@ -167,122 +178,35 @@ async function loadTideStations(){
   return tideStations;
 }
 function renderTideStationOptions(){
-  const withDist=tideStations.map(s=>({...s,miles:milesBetween(config.lat,config.lon,s.lat,s.lon)})).sort((a,b)=>a.miles-b.miles);
-  const nearest=withDist.slice(0,20);
-  // Always keep the currently-selected station in the list even if it fell
-  // outside the nearest 20, so switching location doesn't silently change it.
-  if(!nearest.some(s=>s.id===config.tideStation)){
-    const current=withDist.find(s=>s.id===config.tideStation);
-    if(current)nearest.unshift(current);
-  }
-  const sel=$("tideStation");
-  sel.innerHTML=nearest.map(s=>`<option value="${s.id}">${s.id} — ${escapeHtml(s.name)}${s.state?", "+escapeHtml(s.state):""} (${s.miles.toFixed(1)} mi)</option>`).join("");
-  sel.value=config.tideStation;
-  if(sel.value!==config.tideStation && nearest.length){
-    // Selected station wasn't in the list at all (e.g. first load); default
-    // to the nearest one instead of silently leaving it blank.
-    config.tideStation=nearest[0].id;
-    sel.value=config.tideStation;
-    saveConfig();
-  }
+  const coastal = config.mode === "surf";
+  $("stationLabel").hidden = !coastal;
+  const nearby = coastal ? tideStations.map(s => ({...s, miles:milesBetween(config.lat, config.lon, s.lat, s.lon)}))
+    .filter(s => s.miles <= 25).sort((a,b) => a.miles-b.miles) : [];
+  const select = $("tideStation");
+  select.innerHTML = '<option value="">No tide station selected</option>' +
+    nearby.map(s => '<option value="' + escapeHtml(s.id) + '">' + escapeHtml(s.name) + ' (' + s.miles.toFixed(1) + ' mi)</option>').join("");
+  select.value = nearby.some(s => s.id === config.tideStation) ? config.tideStation : "";
 }
-// -------------------------------------------------------------------------
-
-// --- NWS beach flag / rip current status ----------------------------------
-// NWS's "Surf Zone Forecast" (SRF) product is issued per coastal office and
-// covers many counties/zones at once. Some issuances include an actual
-// "based on communication with area beach officials" flag-color summary —
-// real, GPS-locatable, authoritative data with no per-county curation
-// needed. But that summary isn't in every issuance (it comes and goes), so
-// we fall back to the same product's Rip Current Risk for the local zone —
-// which IS always present — clearly labeled as a related-but-different
-// number, never presented as if it were the actual posted flag.
 function renderNwsFlagStatus(){
-  $("nwsFlagContent").textContent = "Posted beach flags are reported locally. Check the signs at your beach and follow lifeguard instructions.";
-  if (milesBetween(config.lat, config.lon, DEFAULTS.lat, DEFAULTS.lon) <= 2) {
-    $("nwsFlagContent").innerHTML += ' <a href="https://www.visitsouthwalton.com/beach-safety/" target="_blank" rel="noopener">South Walton beach safety</a>';
-  }
+  const messages = {
+    surf:"Check posted beach flags, waves and local lifeguard instructions.",
+    lake:"Check waves, observed lake levels and shoreline advisories locally.",
+    river:"Check river stage, flow and dam releases with the local gauge operator."
+  };
+  $("nwsFlagContent").textContent = messages[config.mode];
+  if (selectedSpot() === spots.walton) $("nwsFlagContent").innerHTML += ' <a href="https://www.visitsouthwalton.com/beach-safety/">South Walton beach safety</a>';
 }
-
-// --- Likely active species --------------------------------------------
-// This is general seasonal guidance for the Florida Gulf Coast surf zone,
-// NOT a live bite report — there's no real "what's biting right now" feed
-// anywhere (checked). What IS real: which species are typically present
-// by month and preferred water temperature range, which is well-established
-// recreational fishing knowledge (matches FWC species info). We combine
-// that with today's actual water temperature when the NWS surf bulletin
-// includes one, for a slightly sharper "likely now" vs "in season but
-// water's not there yet" distinction. Always says so isn't a live report.
-const SPECIES=[
-  {name:"Pompano",months:[2,3,4,5,9,10,11],tempRange:[65,78],bait:"Sand fleas, shrimp",tip:"Just past the first sandbar, moving tide"},
-  {name:"Gulf Whiting",months:[1,2,3,4,5,6,7,8,9,10,11,12],tempRange:[55,85],bait:"Shrimp, FishBites",tip:"Any tide, close to the trough"},
-  {name:"Redfish (Red Drum)",months:[1,2,3,4,9,10,11,12],tempRange:[60,80],bait:"Cut bait, shrimp",tip:"Moving tide, dawn or dusk"},
-  {name:"Spanish Mackerel",months:[5,6,7,8,9,10],tempRange:[72,88],bait:"Spoons, cut bait on a Sabiki",tip:"Moving tide, near bait schools"},
-  {name:"King Mackerel",months:[4,5,6,7,8,9,10],tempRange:[75,86],bait:"Live bait (menhaden, blue runners), wire leader",tip:"Piers or kayak-deployed baits, moving water"},
-  {name:"Bluefish",months:[10,11,12,1,2,3],tempRange:[55,72],bait:"Cut bait, spoons",tip:"Cooler months, moving water"},
-  {name:"Black Drum",months:[1,2,3,4,10,11,12],tempRange:[55,75],bait:"Shrimp, crab",tip:"Bottom rig, slower current"},
-  {name:"Sheepshead",months:[11,12,1,2,3],tempRange:[55,70],bait:"Fiddler crabs, shrimp",tip:"Near piers, jetties, or structure"},
-  {name:"Flounder",months:[9,10,11],tempRange:[65,80],bait:"Live mud minnows, mullet",tip:"Fall run, bottom-hugging drift"},
-  {name:"Speckled Trout",months:[1,2,3,4,5,9,10,11,12],tempRange:[60,82],bait:"Live shrimp, soft plastics",tip:"Moving tide, dawn or dusk"},
-  {name:"Ladyfish",months:[3,4,5,6,7,8,9,10,11],tempRange:[70,86],bait:"Small jigs, soft plastics",tip:"Aggressive strikes near troughs, light tackle"},
-  {name:"Atlantic Croaker",months:[1,2,3,4,10,11,12],tempRange:[55,75],bait:"Shrimp, squid strips",tip:"Bottom rig, calmer surf"},
-  {name:"Jack Crevalle",months:[5,6,7,8,9,10],tempRange:[75,88],bait:"Cut bait, topwater plugs",tip:"Hard-fighting, near bait schools"},
-  {name:"Blacktip Shark",months:[4,5,6,7,8,9,10],tempRange:[72,85],bait:"Fresh cut bait, wire leader",tip:"Past the bar, longer leader recommended"},
-  {name:"Bonnethead Shark",months:[4,5,6,7,8,9,10],tempRange:[72,85],bait:"Shrimp, blue crab",tip:"Common close to shore, smaller than blacktips"},
-  {name:"Gafftopsail Catfish",months:[3,4,5,6,7,8,9,10,11],tempRange:[68,85],bait:"Cut bait, shrimp",tip:"Bottom fishing, any tide"},
-  {name:"Tarpon",months:[6,7,8,9],tempRange:[78,88],bait:"Live bait, large crabs",tip:"Warmest months, passes and beaches"},
-  {name:"Cobia",months:[3,4],tempRange:[68,78],bait:"Live eels, large jigs",tip:"Spring migration — sight-cast from piers/beach"}
-];
-function activeSpeciesNow(waterTemp){
-  const month=new Date().getMonth()+1;
-  const inSeason=SPECIES.filter(s=>s.months.includes(month));
-  return inSeason.map(s=>{
-    const tempMatch=waterTemp==null?null:(waterTemp>=s.tempRange[0]-5&&waterTemp<=s.tempRange[1]+5);
-    return{...s,tempMatch};
-  }).sort((a,b)=>{
-    if(a.tempMatch===b.tempMatch)return 0;
-    if(a.tempMatch===true)return -1;
-    if(b.tempMatch===true)return 1;
-    return 0;
-  });
+function renderFishActivity(){
+  const spot = selectedSpot();
+  const tips = {
+    surf:"Surf starter: try a single-hook bottom rig with enough weight to hold in the wash. Choose bait for a species documented locally.",
+    lake:"Lake starter: try a light spinning rod, small jig or float rig. Match lure size to the local target species.",
+    river:"River starter: try a jig along a current break. Adjust weight to maintain contact and check local bait restrictions."
+  };
+  $("speciesStatus").textContent = spot?.guide ? "Regional example" : "Water-type guide";
+  $("speciesList").textContent = spot?.guide || tips[config.mode] + " Local species and season are unverified here.";
+  if (spot?.source) $("speciesList").innerHTML += ' <a href="' + spot.source + '" target="_blank" rel="noopener">Fisheries reference</a>';
 }
-// Rough bounding box for the Northern Gulf Coast (TX through the FL
-// Panhandle/Big Bend) — this species list is calibrated for that stretch.
-// Not a precise coastline check, just enough to flag "you've moved
-// somewhere this list wasn't built for" rather than silently showing a
-// Gulf-specific list as if it applies anywhere.
-function isNorthernGulfCoast(lat,lon){
-  return lat>=25&&lat<=31&&lon>=-97.5&&lon<=-83;
-}
-async function renderFishActivity(){
-  const el=$("speciesList");
-  if(!el)return;
-  el.innerHTML=`<p class="fineprint">Checking seasonal conditions…</p>`;
-  const waterTemp=null;
-  const monthName=new Intl.DateTimeFormat("en-US",{month:"long"}).format(new Date());
-  const inRegion=isNorthernGulfCoast(config.lat,config.lon);
-  $("speciesStatus").textContent=waterTemp?`${monthName} • water ${waterTemp}°F`:monthName;
-  if(!inRegion){
-    el.innerHTML=`<p class="fineprint">This species list is calibrated for the Northern Gulf Coast (Texas–Florida Panhandle). Your current forecast location looks like it's outside that range, so this list may not reflect what's actually around you.</p>`;
-    return;
-  }
-  const species=activeSpeciesNow(waterTemp);
-  if(!species.length){
-    el.innerHTML=`<p class="fineprint">No species in our reference list are typically active this month for this region.</p>`;
-    return;
-  }
-  // Tighten the list using real data we already have: when we know the
-  // actual water temperature, only show species it actually matches
-  // rather than every in-season possibility. Falls back to the full
-  // in-season list if that filter would empty it out (e.g. an unusually
-  // cold/warm reading for the month).
-  const tempFiltered=waterTemp==null?species:species.filter(s=>s.tempMatch!==false);
-  const shown=tempFiltered.length?tempFiltered:species;
-  const note=waterTemp!=null&&tempFiltered.length?`<p class="fineprint">Narrowed to species whose preferred water temperature matches today's ${waterTemp}°F reading.</p>`:"";
-  el.innerHTML=shown.map(s=>`<article class="species-row${s.tempMatch===false?" species-cool":""}"><div class="species-name">${escapeHtml(s.name)}${s.tempMatch===true?' <span class="species-badge">water\'s right</span>':""}</div><div class="species-detail">${escapeHtml(s.bait)} • ${escapeHtml(s.tip)}</div></article>`).join("")+note;
-}
-// -------------------------------------------------------------------------
-
 function windMph(t){return parseFloat(String(t||"0").match(/[\d.]+/)?.[0]||0)}function dateYmd(d){return `${d.getFullYear()}${String(d.getMonth()+1).padStart(2,"0")}${String(d.getDate()).padStart(2,"0")}`}function fmtTime(d){return new Intl.DateTimeFormat("en-US",{weekday:"short",month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}).format(d)}
 function fmtHour(d){return new Intl.DateTimeFormat("en-US",{hour:"numeric",minute:"2-digit"}).format(d)}
 function dayLabel(d){const today=new Date(),tom=new Date(Date.now()+86400000);if(d.toDateString()===today.toDateString())return"Today";if(d.toDateString()===tom.toDateString())return"Tomorrow";return new Intl.DateTimeFormat("en-US",{weekday:"long",month:"short",day:"numeric"}).format(d)}
@@ -335,7 +259,7 @@ async function fetchTides(){const b=new Date(),e=new Date(Date.now()+3*86400000)
 })}catch(err){console.warn("Tide data unavailable",err);return[]}}
 function dangerAlerts(f){const terms=["hurricane","tropical storm","storm surge","tornado","high surf","rip current","flash flood","severe thunderstorm","special marine warning"];return[...new Set(f.map(x=>x.properties?.event||"").filter(e=>terms.some(t=>e.toLowerCase().includes(t))))]}
 function nearestTide(start,tides){if(!tides.length)return{note:"Tide unavailable",bonus:0};const n=tides.reduce((a,b)=>Math.abs(b.time-start)<Math.abs(a.time-start)?b:a),hours=Math.abs(n.time-start)/3600000;return{note:`${n.type} ${n.time.toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit",timeZone:"UTC",timeZoneName:"short"})} (${n.feet.toFixed(1)} ft)`,bonus:Math.max(0,10-hours*4)}}
-function scorePeriod(p,tides,dangers){const start=new Date(p.startTime),wind=windMph(p.windSpeed),rain=Number(p.probabilityOfPrecipitation?.value||0),forecast=String(p.shortForecast||"").toLowerCase(),reasons=[];let score=100;if(dangers.length){score-=65;reasons.push(`Active hazard: ${dangers.slice(0,2).join(", ")}`)}if(forecast.includes("thunder")){score-=45;reasons.push("Thunderstorms possible")}else if(rain>=70){score-=28;reasons.push(`Heavy rain risk ${rain}%`)}else if(rain>=40){score-=15;reasons.push(`Rain risk ${rain}%`)}else if(rain<=20){score+=4;reasons.push("Low rain chance")}if(wind>=25){score-=35;reasons.push(`Very strong wind ${wind} mph`)}else if(wind>=18){score-=22;reasons.push(`Strong wind ${wind} mph`)}else if(wind>=13){score-=10;reasons.push(`Breezy ${wind} mph`)}else if(wind>=3){score+=8;reasons.push(`Manageable wind ${wind} mph`)}const tide=nearestTide(start,tides);score+=tide.bonus;if(tide.bonus>=5)reasons.push("Good moving-water timing");score=Math.max(0,Math.min(100,Math.round(score)));const verdict=score>=80?"Excellent":score>=68?"Good":score>=50?"Marginal":"Avoid";return{start,temp:p.temperature,wind,rain,tide:tide.note,score,verdict,reasons}}
+function scorePeriod(p,tides,dangers){const start=new Date(p.startTime),wind=windMph(p.windSpeed),rain=Number(p.probabilityOfPrecipitation?.value||0),forecast=String(p.shortForecast||"").toLowerCase(),reasons=[];let score=100;if(dangers.length){score-=65;reasons.push(`Active hazard: ${dangers.slice(0,2).join(", ")}`)}if(forecast.includes("thunder")){score-=45;reasons.push("Thunderstorms possible")}else if(rain>=70){score-=28;reasons.push(`Heavy rain risk ${rain}%`)}else if(rain>=40){score-=15;reasons.push(`Rain risk ${rain}%`)}else if(rain<=20){score+=4;reasons.push("Low rain chance")}if(wind>=25){score-=35;reasons.push(`Very strong wind ${wind} mph`)}else if(wind>=18){score-=22;reasons.push(`Strong wind ${wind} mph`)}else if(wind>=13){score-=10;reasons.push(`Breezy ${wind} mph`)}else if(wind>=3){score+=8;reasons.push(`Manageable wind ${wind} mph`)}const tide=config.mode === 'surf' ? nearestTide(start,tides) : {note:'Inland water',bonus:0};score+=tide.bonus;if(tide.bonus>=5)reasons.push("Good moving-water timing");score=Math.max(0,Math.min(100,Math.round(score)));const verdict=score>=80?"Excellent":score>=68?"Good":score>=50?"Marginal":"Avoid";return{start,temp:p.temperature,wind,rain,tide:tide.note,score,verdict,reasons}}
 let forecastRequest = 0;
 function forecastKey(){
   return JSON.stringify(["forecast-v2", config.lat, config.lon, config.tideStation, config.mode]);
@@ -361,7 +285,7 @@ async function refresh(){
     saveConfig();
     key = forecastKey();
     updateMapMarkers(false);
-    const [{periods, alerts}, tides] = await Promise.all([fetchWeather(), fetchTides()]);
+    const [{periods, alerts}, tides] = await Promise.all([fetchWeather(), config.mode === 'surf' && config.tideStation ? fetchTides() : []]);
     if (request !== forecastRequest || key !== forecastKey()) return;
     const dangers = [...new Set(alerts.map(f => f.properties.event))];
     const windows = periods.slice(0,48).filter(p => Date.parse(p.endTime) > Date.now() &&
@@ -389,7 +313,7 @@ async function refresh(){
     if (request !== forecastRequest || (key && key !== forecastKey())) return;
     clearForecast();
     $("safetyTitle").textContent = "Live update unavailable";
-    $("safetyText").textContent = error.message;
+    $("safetyText").textContent = "Current NWS forecast and alerts could not be verified for this spot. Coverage varies by location. Consult your local weather service.";
     try {
       const saved = JSON.parse(localStorage.getItem(key));
       if (saved && Number.isFinite(Date.parse(saved.savedAt))) {
@@ -400,5 +324,36 @@ async function refresh(){
     if (request === forecastRequest) $("refreshBtn").disabled = false;
   }
 }
-async function maybeNotify(best,dangers){if(!best||!Number.isFinite(best.score)||dangers.length||!("Notification"in window)||Notification.permission!=="granted"||best.score<config.notifyScore)return;const key=`${best.start.toISOString()}-${best.score}`;if(key===lastNotificationKey)return;lastNotificationKey=key;new Notification("Good surf-fishing window found",{body:`${fmtTime(best.start)}: ${best.score}/100 (${best.verdict}). ${best.tide}`,icon:"icons/icon-192.png"})}
-$("refreshBtn").addEventListener("click",refresh);$("notifyScore").addEventListener("change",saveConfig);$("tideStation").addEventListener("change",refresh);$("centerMapBtn").addEventListener("click",()=>updateMapMarkers(true));$("locationBtn").addEventListener("click",()=>{if(!navigator.geolocation){alert("Location is not supported on this device.");return}$("mapStatus").textContent="Finding your location…";navigator.geolocation.getCurrentPosition(pos=>{config.lat=pos.coords.latitude;config.lon=pos.coords.longitude;config.locationName="Current location";$("locationName").textContent=config.locationName;saveConfig();updateMapMarkers(true,pos.coords.accuracy);renderCameras();renderTideStationOptions();renderNwsFlagStatus();renderFishActivity();refresh()},err=>{$("mapStatus").textContent="Location not changed";alert(`Location permission was not granted: ${err.message}`)},{enableHighAccuracy:true,timeout:15000,maximumAge:60000})});$("notifyBtn").addEventListener("click",async()=>{if(!("Notification"in window)){alert("Notifications are not supported here.");return}const result=await Notification.requestPermission();alert(result==="granted"?"Notifications enabled while the app is open.":"Notification permission was not granted.")});$("dismissInstall").addEventListener("click",()=>$("installCard").classList.add("hidden"));if(navigator.standalone!==true)$("installCard").classList.remove("hidden");if("serviceWorker"in navigator)navigator.serviceWorker.register("service-worker.js");$("windowsChart").addEventListener("click",e=>{const btn=e.target.closest(".chart-bar-wrap");if(!btn)return;showWindowDetail(Number(btn.dataset.idx))});initTabs();loadTideStations().then(renderTideStationOptions);renderCameras();renderNwsFlagStatus();renderFishActivity();refresh();setInterval(refresh,15*60*1000);
+async function maybeNotify(best,dangers){if(!best||!Number.isFinite(best.score)||dangers.length||!("Notification"in window)||Notification.permission!=="granted"||best.score<config.notifyScore)return;const key=`${best.start.toISOString()}-${best.score}`;if(key===lastNotificationKey)return;lastNotificationKey=key;new Notification("Fishing forecast window",{body:`${fmtTime(best.start)}: ${best.score}/100 (${best.verdict}). ${best.tide}`,icon:"icons/icon-192.png"})}
+$("refreshBtn").addEventListener("click",refresh);$("notifyScore").addEventListener("change",saveConfig);$("tideStation").addEventListener("change",refresh);$("centerMapBtn").addEventListener("click",()=>updateMapMarkers(true));$("locationBtn").addEventListener("click",()=>{if(!navigator.geolocation){alert("Location is not supported on this device.");return}$("mapStatus").textContent="Finding your location…";const ticket=++locationTicket;navigator.geolocation.getCurrentPosition(pos=>{if(ticket!==locationTicket)return; applySpot(pos.coords.latitude,pos.coords.longitude,$("mode").value,"Current location")},err=>{$("mapStatus").textContent="Location not changed";alert(`Location permission was not granted: ${err.message}`)},{enableHighAccuracy:true,timeout:15000,maximumAge:60000})});$("notifyBtn").addEventListener("click",async()=>{if(!("Notification"in window)){alert("Notifications are not supported here.");return}const result=await Notification.requestPermission();alert(result==="granted"?"Notifications enabled while the app is open.":"Notification permission was not granted.")});$("dismissInstall").addEventListener("click",()=>$("installCard").classList.add("hidden"));if(navigator.standalone!==true)$("installCard").classList.remove("hidden");if("serviceWorker"in navigator)navigator.serviceWorker.register("service-worker.js");$("windowsChart").addEventListener("click",e=>{const btn=e.target.closest(".chart-bar-wrap");if(!btn)return;showWindowDetail(Number(btn.dataset.idx))});let locationTicket=0;
+function applySpot(lat,lon,mode,name){
+  if(!Number.isFinite(lat)||Math.abs(lat)>90||!Number.isFinite(lon)||Math.abs(lon)>180||!["surf","lake","river"].includes(mode)) return;
+  locationTicket++;
+  if(lat!==config.lat || lon!==config.lon || mode!==config.mode) config.tideStation="";
+  Object.assign(config,{lat,lon,mode,locationName:name});
+  $("locationName").textContent=name;
+  $("lat").value=lat;
+  $("lon").value=lon;
+  $("mode").value=mode;
+  $("spotPreset").value=Object.keys(spots).find(k=>spots[k]===selectedSpot()) || "";
+  renderTideStationOptions();
+  saveConfig();
+  updateMapMarkers(true);
+  renderCameras();
+  renderNwsFlagStatus();
+  renderFishActivity();
+  if(mode==="surf") loadTideStations().then(renderTideStationOptions);
+  return refresh();
+}
+$("spotPreset").addEventListener("change",()=>{
+  const spot=spots[$("spotPreset").value];
+  if(spot){$("lat").value=spot.lat;$("lon").value=spot.lon;$("mode").value=spot.mode;}
+});
+$("spotForm").addEventListener("submit",event=>{
+  event.preventDefault();
+  const lat=$("lat").valueAsNumber, lon=$("lon").valueAsNumber, mode=$("mode").value;
+  const spot=Object.values(spots).find(s=>s.lat===lat&&s.lon===lon&&s.mode===mode);
+  return applySpot(lat,lon,mode,spot?.name || lat+", "+lon);
+});
+initTabs();
+applySpot(config.lat,config.lon,config.mode,config.locationName);setInterval(refresh,15*60*1000);
