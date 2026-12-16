@@ -197,79 +197,12 @@ function renderTideStationOptions(){
 // we fall back to the same product's Rip Current Risk for the local zone —
 // which IS always present — clearly labeled as a related-but-different
 // number, never presented as if it were the actual posted flag.
-async function fetchNwsBeachStatus(){
-  try{
-    const p=await getJson(`https://api.weather.gov/points/${config.lat.toFixed(4)},${config.lon.toFixed(4)}`);
-    const cwa=p.properties.cwa,zoneUrl=p.properties.forecastZone;
-    if(!cwa||!zoneUrl)return{available:false};
-    const zoneData=await getJson(zoneUrl);
-    const zoneName=zoneData.properties.name;
-    const list=await getJson(`https://api.weather.gov/products/types/SRF/locations/${cwa}`);
-    const items=list["@graph"]||[];
-    if(!items.length)return{available:false,zoneName};
-    const prod=await getJson(`https://api.weather.gov/products/${items[0].id}`);
-    const text=prod.productText||"",issued=prod.issuanceTime;
-    // Pull out this zone's own block once — used for both rip risk and
-    // water temperature (the latter feeds the fish activity feature).
-    const lines=text.split("\n");
-    const startIdx=lines.findIndex(l=>l.trim().replace(/-$/,"")===zoneName);
-    let zoneBlock="";
-    if(startIdx!==-1){
-      const rest=lines.slice(startIdx);
-      const endIdx=rest.findIndex(l=>l.trim()==="$$");
-      zoneBlock=(endIdx===-1?rest:rest.slice(0,endIdx)).join("\n");
-    }
-    const waterTempMatch=zoneBlock.match(/Water Temperature\.*\s*(\d+)/);
-    const waterTemp=waterTempMatch?Number(waterTempMatch[1]):null;
-    const flagBlockMatch=text.match(/flying at area beaches:\s*\n+([\s\S]*?)\n\s*\n/i);
-    if(flagBlockMatch){
-      const lines2=flagBlockMatch[1].split("\n").map(l=>l.trim()).filter(Boolean);
-      const lastWord=zoneName.split(" ").pop().toLowerCase();
-      for(const line of lines2){
-        const m=line.match(/^(.+?)\.{2,}\s*(.+)$/);
-        if(!m)continue;
-        const label=m[1].trim(),color=m[2].trim();
-        if(zoneName.toLowerCase().includes(label.toLowerCase())||label.toLowerCase().includes(lastWord)){
-          return{available:true,kind:"flag",color,zoneName,issued,office:cwa,waterTemp};
-        }
-      }
-    }
-    if(zoneBlock){
-      const ripMatch=zoneBlock.match(/Rip Current Risk\.*\s*([A-Za-z]+)\./);
-      if(ripMatch)return{available:true,kind:"rip",risk:ripMatch[1],zoneName,issued,office:cwa,waterTemp};
-    }
-    return{available:false,zoneName,waterTemp};
-  }catch(err){
-    console.warn("NWS beach status unavailable",err);
-    return{available:false};
+function renderNwsFlagStatus(){
+  $("nwsFlagContent").textContent = "Posted beach flags are reported locally. Check the signs at your beach and follow lifeguard instructions.";
+  if (milesBetween(config.lat, config.lon, DEFAULTS.lat, DEFAULTS.lon) <= 2) {
+    $("nwsFlagContent").innerHTML += ' <a href="https://www.visitsouthwalton.com/beach-safety/" target="_blank" rel="noopener">South Walton beach safety</a>';
   }
 }
-function flagColorStyle(color){
-  const c=color.toUpperCase();
-  if(c.includes("DOUBLE RED"))return{bg:"#c92a2a",fg:"#fff",label:"Double Red — Water closed to the public"};
-  if(c.includes("RED"))return{bg:"#e03131",fg:"#fff",label:"Red — High hazard"};
-  if(c.includes("YELLOW"))return{bg:"#f5c518",fg:"#4a3b00",label:"Yellow — Medium hazard"};
-  if(c.includes("GREEN"))return{bg:"#2b8a3e",fg:"#fff",label:"Green — Low hazard"};
-  if(c.includes("PURPLE"))return{bg:"#7048e8",fg:"#fff",label:"Purple — Dangerous marine life"};
-  return{bg:"#748ffc",fg:"#fff",label:color};
-}
-async function renderNwsFlagStatus(){
-  const el=$("nwsFlagContent");
-  if(!el)return;
-  el.innerHTML=`<p class="fineprint">Checking official conditions…</p>`;
-  const status=await fetchNwsBeachStatus();
-  if(!status.available){
-    el.innerHTML=`<p class="fineprint">No official NWS flag or rip-current bulletin found right now${status.zoneName?` for ${escapeHtml(status.zoneName)}`:" for this location"}. Check local beach patrol directly.</p>`;
-    return;
-  }
-  if(status.kind==="flag"){
-    const s=flagColorStyle(status.color);
-    el.innerHTML=`<div class="flag-chip" style="background:${s.bg};color:${s.fg}">${escapeHtml(s.label)}</div><p class="fineprint">Reported by NWS ${escapeHtml(status.office)}, based on communication with area beach officials, for ${escapeHtml(status.zoneName)}. Issued ${new Date(status.issued).toLocaleString("en-US",{hour:"numeric",minute:"2-digit",month:"short",day:"numeric"})}.</p>`;
-  }else{
-    el.innerHTML=`<div class="flag-chip rip-${escapeHtml(status.risk.toLowerCase())}">NWS Rip Current Risk: ${escapeHtml(status.risk.toUpperCase())}</div><p class="fineprint">This is the rip current risk for ${escapeHtml(status.zoneName)}, not the posted beach flag itself — related, but set separately by local officials. Check local flags directly for the exact color. Issued ${new Date(status.issued).toLocaleString("en-US",{hour:"numeric",minute:"2-digit",month:"short",day:"numeric"})}.</p>`;
-  }
-}
-// -------------------------------------------------------------------------
 
 // --- Likely active species --------------------------------------------
 // This is general seasonal guidance for the Florida Gulf Coast surf zone,
@@ -325,11 +258,7 @@ async function renderFishActivity(){
   const el=$("speciesList");
   if(!el)return;
   el.innerHTML=`<p class="fineprint">Checking seasonal conditions…</p>`;
-  let waterTemp=null;
-  try{
-    const status=await fetchNwsBeachStatus();
-    waterTemp=status.waterTemp??null;
-  }catch(err){console.warn("Water temp unavailable for species guidance",err)}
+  const waterTemp=null;
   const monthName=new Intl.DateTimeFormat("en-US",{month:"long"}).format(new Date());
   const inRegion=isNorthernGulfCoast(config.lat,config.lon);
   $("speciesStatus").textContent=waterTemp?`${monthName} • water ${waterTemp}°F`:monthName;
