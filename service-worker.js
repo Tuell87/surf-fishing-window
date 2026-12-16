@@ -1,4 +1,4 @@
-const CACHE = "fish-window-v19";
+const CACHE = "fish-window-v20";
 const ASSETS = ["./", "index.html", "styles.css", "app.js", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png"];
 const urls = new Set(ASSETS.map(path => new URL(path, self.registration.scope).href));
 self.addEventListener("install", event => event.waitUntil((async () => {
