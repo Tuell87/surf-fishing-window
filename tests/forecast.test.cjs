@@ -62,6 +62,33 @@ test("malformed tide at startup and failed refresh", async () => {
   assert.match(app.element("updatedAt").textContent,/Last successful/);
 });
 
+test("spot form selects lake, river, coastal and unsupported locations", async () => {
+  const app=openApp(), el=app.element;
+  await new Promise(setImmediate);
+  async function select(id) {
+    el("spotPreset").value=id;
+    el("spotPreset").change();
+    app.requests.length=0;
+    await el("spotForm").submit({preventDefault(){}});
+  }
+  await select("marina");
+  assert.ok(!app.requests.some(url=>url.includes("noaa.gov")));
+  assert.match(el("cameraGrid").innerHTML,/manitowoc-marina/);
+  assert.match(el("speciesList").textContent,/perch/);
+  await select("louisville");
+  assert.ok(!app.requests.some(url=>url.includes("noaa.gov")));
+  assert.match(el("speciesList").textContent,/white bass/);
+  assert.equal(el("cameraGrid").innerHTML,"");
+  await select("ocean");
+  assert.match(el("cameraGrid").innerHTML,/oibpier/);
+  el("lat").value=25.04; el("lon").value=-77.35; el("mode").value="surf";
+  app.setOffline(true);
+  await el("spotForm").submit({preventDefault(){}});
+  assert.match(el("safetyText").textContent,/could not be verified/);
+  assert.equal(el("cameraGrid").innerHTML,"");
+  assert.equal(el("bestScore").textContent,"—");
+});
+
 const stale = new Date(Date.now()-48*3600000).toISOString();
 const future = new Date(Date.now()+3600000).toISOString();
 function validTides(){return {predictions:[{t:future.slice(0,16).replace("T"," "),v:"2.1",type:"H"}]};}
@@ -85,5 +112,26 @@ for(const [scenario,change,headers] of [
     const eligible=scenario==="current empty alerts";
     assert.equal(app.notifications.length,eligible ? 1 : 0);
     assert.equal(app.element("bestScore").textContent==="—",!eligible);
+  });
+}
+
+for(const near of [true,false]){
+  test("pending saved station, nearby="+near,async()=>{
+    let release;
+    const waiting=new Promise(resolve=>release=resolve);
+    const config={lat:33.888,lon:-78.436,mode:"surf",tideStation:"1234567"};
+    const app=openApp({config,reply:async(url,data)=>{
+      if(url.includes("/mdapi/")){
+        await waiting;
+        return {stations:[{id:"1234567",name:"Fixture",lat:near?33.89:30,lng:-78.44}]};
+      }
+      return data;
+    }});
+    await new Promise(setImmediate);
+    assert.equal(JSON.parse(app.storage.get("fishConfig")).tideStation,"1234567");
+    assert.ok(!app.requests.some(url=>url.includes("datagetter")));
+    release();await new Promise(setImmediate);
+    assert.equal(app.element("tideStation").value,near?"1234567":"");
+    assert.equal(app.requests.some(url=>url.includes("station=1234567")),near);
   });
 }
