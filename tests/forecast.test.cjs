@@ -145,7 +145,26 @@ for (const mode of ["surf","lake","river"]) {
     await new Promise(setImmediate);
     assert.equal(app.element("bestScore").textContent,"—");
     assert.match(app.element("bestSummary").textContent,/Thunderstorms/);
-    assert.match(app.element("windowsChart").innerHTML,/thunderstorms possible/);
+    assert.match(app.element("windowsChart").innerHTML,/excluded for lightning risk/);
     assert.equal(app.notifications.length,0);
   });
 }
+
+test("mixed future hours select clear weather and explain a detailed-forecast lightning exclusion",async()=>{
+  const app=openApp({config:{mode:"lake",notifyScore:1},reply:(url,data)=>{
+    if (url.endsWith("/hourly")) {
+      const storm=data.properties.periods[1];
+      data.properties.periods.push({...storm,startTime:new Date(Date.now()+7200000).toISOString(),endTime:new Date(Date.now()+10800000).toISOString()});
+      storm.detailedForecast="Chance of lightning";
+    }
+    return data;
+  }});
+  await new Promise(setImmediate);
+  assert.match(String(app.element("bestScore").textContent),/^\d+$/);
+  assert.equal(app.notifications.length,1);
+  const button=app.element("windowsChart").innerHTML.match(/<button[^>]*excluded for lightning risk[^>]*>[\s\S]*?<\/button>/)[0];
+  assert.doesNotMatch(button,/score|chart-bar-track|good|excellent/i);
+  app.element("windowsChart").click({target:{closest:()=>({dataset:{idx:"1"}})}});
+  assert.match(app.element("windowDetail").textContent,/Excluded for lightning risk/);
+  assert.doesNotMatch(app.element("windowDetail").textContent,/score|good|excellent/i);
+});
