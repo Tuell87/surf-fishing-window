@@ -197,6 +197,7 @@ function renderNwsFlagStatus(){
     river:"Check river stage, flow and dam releases with the local gauge operator."
   };
   $("nwsFlagContent").textContent = messages[config.mode];
+  $("shoreScope").hidden = selectedSpot() !== spots.marina;
   if (selectedSpot() === spots.marina) $("nwsFlagContent").innerHTML += ' Nearshore marine hazards and wave conditions are unchecked. <a href="https://marine.weather.gov/MapClick.php?zoneid=LMZ543" target="_blank" rel="noopener">NWS nearshore forecast for Two Rivers to Sheboygan</a>.';
   if (selectedSpot() === spots.walton) $("nwsFlagContent").innerHTML += ' <a href="https://www.visitsouthwalton.com/beach-safety/">South Walton beach safety</a>';
 }
@@ -209,6 +210,7 @@ function renderFishActivity(){
   };
   $("speciesStatus").textContent = spot?.guide ? "Regional example" : "Water-type guide";
   $("speciesList").textContent = spot?.guide || tips[config.mode] + " Local species and season are unverified here.";
+  if (spot === spots.marina) $("speciesList").textContent += " This guidance is for shore fishing. Nearshore hazards and waves are unchecked.";
   if (spot?.source) $("speciesList").innerHTML += ' <a href="' + spot.source + '" target="_blank" rel="noopener">Fisheries reference</a>';
 }
 function windMph(value){
@@ -239,14 +241,19 @@ function renderWindowsChart(windows){
     const isNewDay=dayKey!==lastDay;
     lastDay=dayKey;
     const label=(isNewDay?new Intl.DateTimeFormat("en-US",{weekday:"short"}).format(w.start)+" ":"")+fmtHourShort(w.start);
+    if (w.thunder) return `<button type="button" class="chart-bar-wrap" data-idx="${i}" aria-label="${escapeHtml(fmtTime(w.start))}, excluded for lightning risk"><strong>Lightning</strong><span>Excluded</span><span class="chart-time">${escapeHtml(label)}</span></button>`;
     const heightPct=Math.max(4,w.score);
-    return `<button type="button" class="chart-bar-wrap${isNewDay?" chart-new-day":""}" data-idx="${i}" aria-label="${escapeHtml(fmtTime(w.start))}${w.thunder ? ', thunderstorms possible' : ''}, score ${w.score}"><span class="chart-score">${w.thunder ? "⚡" : w.score}</span><span class="chart-bar-track"><span class="chart-bar ${w.verdict.toLowerCase()}" style="height:${heightPct}%"></span></span><span class="chart-time">${escapeHtml(label)}</span></button>`;
+    return `<button type="button" class="chart-bar-wrap${isNewDay?" chart-new-day":""}" data-idx="${i}" aria-label="${escapeHtml(fmtTime(w.start))}, score ${w.score}"><span class="chart-score">${w.score}</span><span class="chart-bar-track"><span class="chart-bar ${w.verdict.toLowerCase()}" style="height:${heightPct}%"></span></span><span class="chart-time">${escapeHtml(label)}</span></button>`;
   }).join("");
 }
 function showWindowDetail(idx){
   const w=lastWindows[idx];
   const el=$("windowDetail");
   if(!w||!el)return;
+  if(w.thunder){
+    el.textContent = fmtTime(w.start) + " — Excluded for lightning risk. Thunderstorms or lightning appear in the forecast for this hour.";
+    return;
+  }
   el.innerHTML=`<strong>${escapeHtml(fmtTime(w.start))}</strong> — <span class="badge ${w.verdict.toLowerCase()}">${w.score}</span> ${escapeHtml(w.verdict)}<br>${w.temp??"—"}°F • Wind ${w.wind} mph • Rain ${w.rain}%<br>${escapeHtml(w.tide)}<br>${escapeHtml(w.reasons.slice(0,3).join(" • "))}`;
 }
 async function getJson(url){const r=await fetch(url,{cache:"no-store",headers:{Accept:"application/geo+json, application/json"}});if(!r.ok)throw new Error(`${r.status} from ${new URL(url).hostname}`);const date = r.headers?.get("Date"), age = r.headers?.get("Age");
@@ -294,7 +301,7 @@ async function fetchTides(){const b=new Date(),e=new Date(Date.now()+3*86400000)
 })}catch(err){console.warn("Tide data unavailable",err);return[]}}
 function dangerAlerts(f){const terms=["hurricane","tropical storm","storm surge","tornado","high surf","rip current","flash flood","severe thunderstorm","special marine warning"];return[...new Set(f.map(x=>x.properties?.event||"").filter(e=>terms.some(t=>e.toLowerCase().includes(t))))]}
 function nearestTide(start,tides){if(!tides.length)return{note:"Tide unavailable",bonus:0};const n=tides.reduce((a,b)=>Math.abs(b.time-start)<Math.abs(a.time-start)?b:a),hours=Math.abs(n.time-start)/3600000;if(hours>12)return{note:"Tide unavailable",bonus:0};return{note:`${n.type} ${n.time.toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit",timeZone:"UTC",timeZoneName:"short"})} (${n.feet.toFixed(1)} ft)`,bonus:Math.max(0,10-hours*4)}}
-function scorePeriod(p,tides,dangers){const start=new Date(p.startTime),wind=windMph(p.windSpeed),rain=Number(p.probabilityOfPrecipitation?.value||0),thunder=/thunder|lightning/i.test(p.shortForecast),reasons=[];let score=100;if(dangers.length){score-=65;reasons.push(`Active hazard: ${dangers.slice(0,2).join(", ")}`)}if(thunder){score-=45;reasons.push("Thunderstorms possible")}else if(rain>=70){score-=28;reasons.push(`Heavy rain risk ${rain}%`)}else if(rain>=40){score-=15;reasons.push(`Rain risk ${rain}%`)}else if(rain<=20){score+=4;reasons.push("Low rain chance")}if(wind>=25){score-=35;reasons.push(`Very strong wind ${wind} mph`)}else if(wind>=18){score-=22;reasons.push(`Strong wind ${wind} mph`)}else if(wind>=13){score-=10;reasons.push(`Breezy ${wind} mph`)}else if(wind>=3){score+=8;reasons.push(`Manageable wind ${wind} mph`)}const tide=config.mode === 'surf' ? nearestTide(start,tides) : {note:'Inland water',bonus:0};score+=tide.bonus;if(tide.bonus>=5)reasons.push("Good moving-water timing");score=Math.max(0,Math.min(100,Math.round(score)));const verdict=score>=80?"Excellent":score>=68?"Good":score>=50?"Marginal":"Avoid";return{start,thunder,temp:p.temperature,wind,rain,tide:tide.note,score,verdict,reasons}}
+function scorePeriod(p,tides,dangers){const start=new Date(p.startTime),wind=windMph(p.windSpeed),rain=Number(p.probabilityOfPrecipitation?.value||0),thunder=/thunder|lightning/i.test(p.shortForecast) || (typeof p.detailedForecast === "string" && /thunder|lightning/i.test(p.detailedForecast)),reasons=[];let score=100;if(dangers.length){score-=65;reasons.push(`Active hazard: ${dangers.slice(0,2).join(", ")}`)}if(thunder){score-=45;reasons.push("Thunderstorms possible")}else if(rain>=70){score-=28;reasons.push(`Heavy rain risk ${rain}%`)}else if(rain>=40){score-=15;reasons.push(`Rain risk ${rain}%`)}else if(rain<=20){score+=4;reasons.push("Low rain chance")}if(wind>=25){score-=35;reasons.push(`Very strong wind ${wind} mph`)}else if(wind>=18){score-=22;reasons.push(`Strong wind ${wind} mph`)}else if(wind>=13){score-=10;reasons.push(`Breezy ${wind} mph`)}else if(wind>=3){score+=8;reasons.push(`Manageable wind ${wind} mph`)}const tide=config.mode === 'surf' ? nearestTide(start,tides) : {note:'Inland water',bonus:0};score+=tide.bonus;if(tide.bonus>=5)reasons.push("Good moving-water timing");score=Math.max(0,Math.min(100,Math.round(score)));const verdict=score>=80?"Excellent":score>=68?"Good":score>=50?"Marginal":"Avoid";return{start,thunder,temp:p.temperature,wind,rain,tide:tide.note,score,verdict,reasons}}
 let forecastRequest = 0;
 function forecastKey(){
   return JSON.stringify(["forecast-v2", config.lat, config.lon, config.tideStation, config.mode]);
