@@ -1,0 +1,60 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+
+function openApp() {
+  const elements = new Map(), storage = new Map(), notifications = [], requests = [];
+  function element(id) {
+    if (!elements.has(id)) elements.set(id, {
+      value: "", textContent: "", innerHTML: "", classList: {add(){}, remove(){}, toggle(){}},
+      get valueAsNumber(){ return this.value === "" ? NaN : Number(this.value); },
+      addEventListener(event, listener){ this[event] = listener; },
+      replaceChildren(){ this.innerHTML = ""; }
+    });
+    return elements.get(id);
+  }
+  let offline = false;
+  const now = Date.now();
+  const periods = [-1,1].map(offset => ({
+    startTime: new Date(now + offset*3600000).toISOString(),
+    endTime: new Date(now + (offset+2)*3600000).toISOString(),
+    windSpeed:"5 mph", shortForecast:"Clear", probabilityOfPrecipitation:{value:10}, temperature:70
+  }));
+  const context = vm.createContext({
+    document:{getElementById:element, querySelectorAll:()=>[]},
+    navigator:{}, window:{Notification:true}, URL, URLSearchParams, console, setInterval(){},
+    Notification:class {static permission="granted"; constructor(title,options){ notifications.push(options.body); }},
+    localStorage:{getItem:key=>storage.get(key) ?? null, setItem:(key,value)=>storage.set(key,value)},
+    fetch:async url => {
+      requests.push(url);
+      if (offline && url.includes("/points/")) throw Error("offline fixture");
+      let data = {};
+      if (url.includes("/points/")) data = {properties:{forecastHourly:"https://fixture.test/hourly"}};
+      if (url.endsWith("/hourly")) data = {properties:{periods}};
+      if (url.includes("/alerts/")) data = {type:"FeatureCollection",features:[]};
+      if (url.includes("datagetter")) data = {predictions:[{t:"not-a-time",v:"x",type:"H"}]};
+      return {ok:true, json:async()=>data};
+    }
+  });
+  vm.runInContext(fs.readFileSync(require.resolve("../app.js"),"utf8"), context);
+  return {element,storage,notifications,requests,setOffline(value){offline=value;}};
+}
+
+test("malformed tide at startup and failed refresh", async () => {
+  const app = openApp();
+  await new Promise(setImmediate);
+  assert.ok(app.requests.some(url => url.includes("datagetter")));
+  assert.match(String(app.element("bestScore").textContent), /^\d+$/);
+  assert.match(app.element("bestSummary").textContent, /Tide unavailable/);
+  assert.ok(app.notifications.length);
+  assert.ok(app.notifications.every(body => !body.includes("NaN")));
+  const saved = [...app.storage].filter(([key]) => key.includes("forecast-v2"));
+  const count = app.notifications.length;
+  app.setOffline(true);
+  await app.element("refreshBtn").click();
+  assert.deepEqual([...app.storage].filter(([key]) => key.includes("forecast-v2")),saved);
+  assert.equal(app.notifications.length,count);
+  assert.equal(app.element("bestScore").textContent,"—");
+  assert.match(app.element("updatedAt").textContent,/Last successful/);
+});
