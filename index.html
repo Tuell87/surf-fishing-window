@@ -15,7 +15,7 @@
 </head>
 <body>
   <header>
-    <div><p class="eyebrow">Santa Rosa Beach</p><h1>Surf Fishing Window</h1></div>
+    <div><h1>Fishing Window</h1></div>
     <button id="refreshBtn" class="icon-btn" type="button" aria-label="Refresh">↻</button>
   </header>
   <main>
@@ -28,13 +28,20 @@
 
     <section id="installCard" class="card install hidden"><h2>Install this app</h2><p>Tap Share in Safari, then <strong>Add to Home Screen</strong>.</p><button id="dismissInstall" type="button">Got it</button></section>
     <section class="card location-card"><div><p class="label">Forecast location</p><strong id="locationName">Santa Rosa Beach, FL</strong></div><button id="locationBtn" type="button">Use my location</button></section>
+    <form id="spotForm" class="card settings">
+      <label>Fishing spot<select id="spotPreset"><option value="">Manual coordinates</option><option value="walton">Santa Rosa Beach, Florida</option><option value="ocean">Ocean Isle Beach Pier, North Carolina</option><option value="louisville">Ohio River, Louisville</option><option value="marina">Manitowoc Marina, Lake Michigan</option></select></label>
+      <label>Latitude<input id="lat" type="number" step="any" min="-90" max="90" required></label>
+      <label>Longitude<input id="lon" type="number" step="any" min="-180" max="180" required></label>
+      <label>Water type<select id="mode"><option value="surf">Tidal coast or surf</option><option value="lake">Inland lake</option><option value="river">Inland river</option></select></label>
+      <button type="submit">Apply fishing spot</button>
+    </form>
 
     <section id="panel-forecast" class="tab-panel active">
-      <section id="safetyCard" class="card safety loading"><p class="label">Safety status</p><h2 id="safetyTitle">Checking official conditions…</h2><p id="safetyText">Loading National Weather Service alerts and forecast data.</p></section>
+      <section id="safetyCard" class="card safety loading"><p class="label">Forecast and alerts</p><h2 id="safetyTitle">Checking official conditions…</h2><p id="safetyText">Loading National Weather Service alerts and forecast data.</p></section>
       <section class="card best-card"><p class="label">Best upcoming window</p><div class="score-row"><div><h2 id="bestTime">—</h2><p id="bestSummary">Waiting for data</p></div><div id="bestScore" class="score">--</div></div></section>
 
       <section class="card">
-        <p class="label">Local beach flags</p>
+        <p class="label">Water conditions</p>
         <div id="nwsFlagContent"><p class="fineprint">Checking official conditions…</p></div>
       </section>
 
@@ -43,14 +50,14 @@
       <div id="windowsChart" class="chart-scroll"></div>
       <div id="windowDetail" class="window-detail fineprint">Tap any bar for details</div>
 
-      <div class="section-title"><h2>Likely active species</h2><span id="speciesStatus">This month</span></div>
+      <div class="section-title"><h2>Species, bait and tackle</h2><span id="speciesStatus">This month</span></div>
       <section id="speciesList" class="species-list"></section>
-      <p class="fineprint">General seasonal guidance for the Northern Gulf Coast surf zone (Texas–Florida Panhandle) based on typical monthly presence and current water temperature — not a live bite report. Always check current <a href="https://myfwc.com/fishing/saltwater/recreational/" target="_blank" rel="noopener">FWC regulations</a> for seasons, size, and bag limits before keeping any catch.</p>
+      <p class="fineprint">Check local fishing rules and bait restrictions before fishing.</p>
     </section>
 
     <section id="panel-map" class="tab-panel">
       <div class="section-title"><h2>Fishing map</h2><span id="mapStatus">Forecast location</span></div>
-      <section class="card map-card"><div id="map" aria-label="Interactive fishing map"></div><div class="map-actions"><button id="centerMapBtn" type="button">Center map</button><a id="openMapsLink" class="button-link" href="#" target="_blank" rel="noopener">Open in Maps</a></div><p class="fineprint">Blue marker: forecast location. Anchor marker: NOAA tide station 8729376. If one map source is unavailable, this switches to a backup source automatically.</p></section>
+      <section class="card map-card"><div id="map" aria-label="Interactive fishing map"></div><div class="map-actions"><button id="centerMapBtn" type="button">Center map</button><a id="openMapsLink" class="button-link" href="#" target="_blank" rel="noopener">Open in Maps</a></div><p class="fineprint">The blue marker shows your fishing spot. An anchor marks the selected coastal tide station. If one map source is unavailable, this switches to a backup source automatically.</p></section>
     </section>
 
     <section id="panel-cameras" class="tab-panel">
@@ -59,10 +66,10 @@
     </section>
 
     <section id="panel-settings" class="tab-panel">
-      <section class="card settings"><label>Notify score<input id="notifyScore" type="number" min="0" max="100" inputmode="numeric"></label><label>NOAA tide station<select id="tideStation"></select></label><button id="notifyBtn" type="button">Enable notifications</button><p class="fineprint">Notifications in this version work while the app is open. Background push alerts require a hosted notification service.</p></section>
+      <section class="card settings"><label>Notify score<input id="notifyScore" type="number" min="0" max="100" inputmode="numeric"></label><label id="stationLabel">Nearby NOAA tide station<select id="tideStation"></select></label><button id="notifyBtn" type="button">Enable notifications</button><p class="fineprint">Notifications in this version work while the app is open. Background push alerts require a hosted notification service.</p></section>
     </section>
 
-    <section class="card disclaimer"><p class="label">Safety override</p><p>Never fish under lightning, double-red beach flags, high-surf warnings, tropical-storm conditions, or directions from local officials.</p></section>
+    <section class="card disclaimer"><p class="label">At the water</p><p>Check weather, access restrictions and local warnings before heading out. Conditions can change between forecast updates.</p></section>
   </main>
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
   <script src="app.js"></script>
