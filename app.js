@@ -405,4 +405,19 @@ $("spotForm").addEventListener("submit",event=>{
   return applySpot(lat,lon,mode,spot?.name || lat+", "+lon);
 });
 initTabs();
-applySpot(config.lat,config.lon,config.mode,config.locationName);setInterval(refresh,15*60*1000);
+applySpot(config.lat,config.lon,config.mode,config.locationName);
+
+// Mobile browsers can freeze timers in the background; a history-restored page
+// can likewise still have old advice in its DOM. Revalidate when it reappears.
+let resumeRefresh;
+function recheckOnReturn(){
+  if(!resumeRefresh) resumeRefresh=refresh().finally(()=>{resumeRefresh=undefined;});
+  return resumeRefresh;
+}
+document.addEventListener("visibilitychange",()=>{
+  if(document.visibilityState==="visible") return recheckOnReturn();
+});
+window.addEventListener("pageshow",event=>{
+  if(event.persisted) return recheckOnReturn();
+});
+setInterval(()=>{if(document.visibilityState!=="hidden") refresh();},15*60*1000);

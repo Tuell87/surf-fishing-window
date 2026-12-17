@@ -16,6 +16,8 @@ function openApp(options={}) {
     return elements.get(id);
   }
   let offline = false;
+  const documentEvents={}, windowEvents={};
+  const document={getElementById:element, querySelectorAll:()=>[], visibilityState:"visible",addEventListener(name,fn){documentEvents[name]=fn;}};
   const now = Date.now();
   const periods = [-1,1].map(offset => ({
     startTime: new Date(now + offset*3600000).toISOString(),
@@ -23,8 +25,8 @@ function openApp(options={}) {
     windSpeed:"5 mph", shortForecast:"Clear", probabilityOfPrecipitation:{value:10}, temperature:70
   }));
   const context = vm.createContext({
-    document:{getElementById:element, querySelectorAll:()=>[]},
-    navigator:{}, window:{Notification:true}, URL, URLSearchParams, console, setInterval(){},
+    document,
+    navigator:{}, window:{Notification:true,addEventListener(name,fn){windowEvents[name]=fn;}}, URL, URLSearchParams, console, setInterval(){},
     Notification:class {static permission="granted"; constructor(title,options){ notifications.push(options.body); }},
     localStorage:{getItem:key=>storage.get(key) ?? null, setItem:(key,value)=>storage.set(key,value)},
     fetch:async (url,init) => {
@@ -42,7 +44,9 @@ function openApp(options={}) {
     }
   });
   vm.runInContext(fs.readFileSync(require.resolve("../app.js"),"utf8"), context);
-  return {element,storage,notifications,requests,setOffline(value){offline=value;}};
+  return {element,storage,notifications,requests,setOffline(value){offline=value;},
+    setVisibility(value){document.visibilityState=value;return documentEvents.visibilitychange?.();},
+    showPage(persisted){return windowEvents.pageshow?.({persisted});}};
 }
 
 test("malformed tide at startup and failed refresh", async () => {
@@ -168,3 +172,37 @@ test("mixed future hours select clear weather and explain a detailed-forecast li
   assert.match(app.element("windowDetail").textContent,/Excluded for lightning risk/);
   assert.doesNotMatch(app.element("windowDetail").textContent,/score|good|excellent/i);
 });
+
+for (const kind of ["visibility", "back/forward cache"]) {
+  test(kind + ": offline resume discards recommendations immediately and preserves last-success time", async () => {
+    const app=openApp({config:{mode:"lake",notifyScore:1}}), el=app.element;
+    await new Promise(setImmediate);
+    assert.match(String(el("bestScore").textContent),/^\d+$/);
+    assert.match(el("safetyTitle").textContent,/No active NWS/);
+    assert.match(el("windowsChart").innerHTML,/chart-bar/);
+    const saved=[...app.storage].filter(([key])=>key.includes("forecast-v2"));
+    const notifications=app.notifications.length, requests=app.requests.length;
+    app.setOffline(true);
+    app.setVisibility("hidden");
+    assert.equal(app.requests.length,requests);
+    let completion;
+    if(kind==="visibility") {
+      completion=app.setVisibility("visible");
+      app.showPage(true); // The same resume may emit both events.
+    } else {
+      app.showPage(false); // An ordinary pageshow must not cause a redundant request.
+      assert.equal(app.requests.length,requests);
+      completion=app.showPage(true);
+    }
+    assert.equal(el("bestScore").textContent,"—");
+    assert.equal(el("windowsChart").innerHTML,"");
+    assert.equal(el("windowDetail").innerHTML,"");
+    assert.match(el("safetyTitle").textContent,/Checking/);
+    await completion;
+    assert.match(el("safetyTitle").textContent,/Live update unavailable/);
+    assert.match(el("updatedAt").textContent,/Last successful/);
+    assert.equal(app.requests.length,requests+1);
+    assert.deepEqual([...app.storage].filter(([key])=>key.includes("forecast-v2")),saved);
+    assert.equal(app.notifications.length,notifications);
+  });
+}
